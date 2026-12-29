@@ -1,0 +1,10 @@
+# Text to speech (open source, runs offline)
+kokoro-onnx==0.7.0
+# Reads and writes the sound files
+soundfile==0.14.0
+# Sound maths (mixing voice and sound effects)
+numpy>=2,<3
+# Syntax colours for code scenes
+pygments>=2.19,<3
+# Drives headless Chromium to record the animated page
+playwright>=1.60,<2

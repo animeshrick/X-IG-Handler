@@ -1,0 +1,110 @@
+{
+  "brand": {
+    "handle": "@animesh_ai_dev",
+    "topic_tag": "Spot the slow line",
+    "accent_color": "#22E3A4"
+  },
+  "voice": "af_heart",
+  "voice_speed": 1.1,
+  "scenes": [
+    {
+      "type": "challenge",
+      "kicker": "Level 1 of 2",
+      "headline": "One line makes this API *61x slower*",
+      "sub": "Can you spot it?",
+      "sub_at_word": 8,
+      "filename": "signup.py",
+      "lines": [
+        {"text": "@app.post(\"/signup\")"},
+        {"text": "def signup(user: User):"},
+        {"text": "    save_user(user)"},
+        {"text": "    send_email(user.email)", "mark": "bad"},
+        {"text": "    return {\"status\": \"ok\"}"}
+      ],
+      "countdown_digits": 3,
+      "seconds_per_digit": 0.7,
+      "callout": "Line 4 blocks the reply",
+      "teaser": "Level 2 is harder. Stay for it.",
+      "beats": [
+        {
+          "say": "One line makes this API sixty-one times slower. Can you spot it?",
+          "caption": "One line makes this API 61x slower. Can you spot it?",
+          "pause_after": 2.2
+        },
+        {"say": "It's line four. The email call blocks the whole reply."}
+      ]
+    },
+    {
+      "type": "flow",
+      "kicker": "Why it hurts",
+      "steps": [
+        {"label": "User signs up", "note": "POST /signup", "beat": 0},
+        {"label": "Save user", "note": "50 ms", "tone": "good", "beat": 0},
+        {"label": "Send welcome email", "number": 3000, "unit": "ms", "tone": "bad", "stall": true, "beat": 0},
+        {"label": "Reply to user", "note": "at last", "beat": 0}
+      ],
+      "beats": [
+        {"say": "So your user waits three full seconds, just for a welcome email."}
+      ]
+    },
+    {
+      "type": "code",
+      "kicker": "The fix",
+      "filename": "signup.py",
+      "typing": "marked",
+      "lines": [
+        {"text": "@app.post(\"/signup\")"},
+        {"text": "def signup(user: User,"},
+        {"text": "           bg: BackgroundTasks):", "mark": "good"},
+        {"text": "    save_user(user)"},
+        {"text": "    bg.add_task(send_email,", "mark": "good"},
+        {"text": "                user.email)", "mark": "good"},
+        {"text": "    return {\"status\": \"ok\"}"}
+      ],
+      "callout": {"text": "Reply first, email after", "tone": "good", "beat": 1},
+      "beats": [
+        {"say": "The fix: hand it to Background Tasks.", "caption": "The fix: hand it to BackgroundTasks."},
+        {"say": "Fast API replies first, then sends the email.", "caption": "FastAPI replies first, then sends the email."}
+      ]
+    },
+    {
+      "type": "compare",
+      "kicker": "Same work, different wait",
+      "before": {"label": "Before", "number": 3050, "unit": "ms"},
+      "after": {"label": "After", "number": 50, "unit": "ms"},
+      "stamp": "61x faster reply",
+      "beats": [
+        {"say": "Same work. Fifty milliseconds instead of three seconds."}
+      ]
+    },
+    {
+      "type": "quiz",
+      "kicker": "Level 2 of 2",
+      "question": "The server restarts while the email is still sending. What happens?",
+      "options": ["It retries on its own", "The email is lost"],
+      "answer_index": 1,
+      "explanation": "BackgroundTasks live in server memory. For jobs you cannot lose, use a real queue like Celery.",
+      "ask": "Comment your score: 0, 1 or 2",
+      "countdown_digits": 3,
+      "seconds_per_digit": 0.7,
+      "beats": [
+        {"say": "Level two. The server restarts while that email is still sending. What happens?"},
+        {"say": "Option A, it retries. Option B, the email is lost.", "pause_after": 2.2},
+        {
+          "say": "It's B. Background tasks live in memory. For jobs you can't lose, use a real queue.",
+          "caption": "It's B. BackgroundTasks live in memory. For jobs you can't lose, use a real queue."
+        },
+        {"say": "Comment your score out of two."}
+      ]
+    },
+    {
+      "type": "cta",
+      "kicker": "Next challenge",
+      "headline": "Follow for the *next challenge*",
+      "sub": "Send this to a dev who would miss line 4",
+      "beats": [
+        {"say": "Follow for the next challenge, and send this to a dev who'd miss line four."}
+      ]
+    }
+  ]
+}

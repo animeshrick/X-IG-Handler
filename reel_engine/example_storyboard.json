@@ -1,0 +1,192 @@
+{
+  "brand": {
+    "handle": "@animesh_ai_dev",
+    "topic_tag": "FastAPI series 3/5",
+    "accent_color": "#22E3A4"
+  },
+  "voice": "af_heart",
+  "voice_speed": 1.1,
+  "scenes": [
+    {
+      "type": "hook",
+      "kicker": "Slow signup?",
+      "parts": [
+        {
+          "text": "Your signup API takes",
+          "at_word": 0
+        },
+        {
+          "number": 3000,
+          "unit": "ms",
+          "at_word": 4
+        },
+        {
+          "text": "to reply?",
+          "at_word": 6
+        }
+      ],
+      "payoff": "Here is the *2-line fix*",
+      "beats": [
+        {
+          "say": "Your signup API takes three seconds to reply?"
+        },
+        {
+          "say": "Here's the two line fix."
+        }
+      ]
+    },
+    {
+      "type": "flow",
+      "kicker": "What happens on signup",
+      "steps": [
+        {
+          "label": "User signs up",
+          "note": "POST /signup",
+          "beat": 0
+        },
+        {
+          "label": "Save user",
+          "note": "50 ms",
+          "tone": "good",
+          "beat": 0
+        },
+        {
+          "label": "Send welcome email",
+          "number": 3000,
+          "unit": "ms",
+          "tone": "bad",
+          "stall": true,
+          "beat": 1
+        },
+        {
+          "label": "Reply to user",
+          "note": "at last",
+          "beat": 1
+        }
+      ],
+      "beats": [
+        {
+          "say": "A user signs up. You save them. That part is fast."
+        },
+        {
+          "say": "But then the request just sits there, waiting on a welcome email. Meanwhile, your user is staring at a spinner."
+        }
+      ]
+    },
+    {
+      "type": "code",
+      "kicker": "The slow version",
+      "filename": "signup.py",
+      "typing": "all",
+      "lines": [
+        {
+          "text": "@app.post(\"/signup\")"
+        },
+        {
+          "text": "def signup(user: User):"
+        },
+        {
+          "text": "    save_user(user)"
+        },
+        {
+          "text": "    send_email(user.email)  # 3 s",
+          "mark": "bad"
+        },
+        {
+          "text": "    return {\"status\": \"ok\"}"
+        }
+      ],
+      "callout": {
+        "text": "This line blocks the reply",
+        "tone": "bad",
+        "beat": 1
+      },
+      "beats": [
+        {
+          "say": "In code, it looks like this."
+        },
+        {
+          "say": "That email line blocks the whole reply."
+        }
+      ]
+    },
+    {
+      "type": "code",
+      "kicker": "The fix",
+      "filename": "signup.py",
+      "typing": "marked",
+      "lines": [
+        {
+          "text": "@app.post(\"/signup\")"
+        },
+        {
+          "text": "def signup(user: User,"
+        },
+        {
+          "text": "           bg: BackgroundTasks):",
+          "mark": "good"
+        },
+        {
+          "text": "    save_user(user)"
+        },
+        {
+          "text": "    bg.add_task(send_email,",
+          "mark": "good"
+        },
+        {
+          "text": "                user.email)",
+          "mark": "good"
+        },
+        {
+          "text": "    return {\"status\": \"ok\"}"
+        }
+      ],
+      "callout": {
+        "text": "Reply first, email after",
+        "tone": "good",
+        "beat": 1
+      },
+      "beats": [
+        {
+          "say": "So hand the email to Background Tasks.",
+          "caption": "So hand the email to BackgroundTasks."
+        },
+        {
+          "say": "Fast API sends the reply first, and runs the email right after.",
+          "caption": "FastAPI sends the reply first, and runs the email right after."
+        }
+      ]
+    },
+    {
+      "type": "compare",
+      "kicker": "Same work, different wait",
+      "before": {
+        "label": "Before",
+        "number": 3050,
+        "unit": "ms"
+      },
+      "after": {
+        "label": "After",
+        "number": 50,
+        "unit": "ms"
+      },
+      "stamp": "61x faster reply",
+      "beats": [
+        {
+          "say": "Same work. But your user gets an answer in fifty milliseconds, not three seconds."
+        }
+      ]
+    },
+    {
+      "type": "cta",
+      "kicker": "Part 3 of 5",
+      "headline": "Next: what if the server *restarts?*",
+      "sub": "Save this for your next API",
+      "beats": [
+        {
+          "say": "Next in this series: what happens to that email if the server restarts. Follow so you don't miss it."
+        }
+      ]
+    }
+  ]
+}
