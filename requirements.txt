@@ -1,0 +1,6 @@
+# Text to speech (open source, runs offline)
+kokoro-onnx==0.7.0
+# Saves the voice as WAV files
+soundfile==0.14.0
+# Draws the caption slides
+pillow>=11,<14
