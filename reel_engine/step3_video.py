@@ -98,7 +98,10 @@ def record_video(work_folder, audio_path, output_path, chrome_path):
             "ffmpeg", "-y", "-loglevel", "error",
             "-f", "image2pipe", "-framerate", str(FRAMES_PER_SECOND), "-c:v", "mjpeg", "-i", "-",
             "-i", str(audio_path),
-            "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p",
+            # JPEG pictures use the full colour range. Phones expect the normal
+            # video range, so convert it here or colours can look washed out.
+            "-vf", "scale=in_range=full:out_range=limited,format=yuv420p",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-color_range", "tv",
             "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
             "-shortest", "-movflags", "+faststart", str(output_path),
         ],
