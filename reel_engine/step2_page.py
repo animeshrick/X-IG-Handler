@@ -270,9 +270,22 @@ def token_css_class(token_type):
     return "tok-plain"
 
 
+def fitted_font_size(normal_size, normal_characters, longest_line):
+    """
+    Font size (px) for a code or terminal window.
+    At normal_size a line of normal_characters just fits. A longer line
+    gets a smaller font, so that it still fits and is not cut off.
+    """
+    if longest_line <= normal_characters:
+        return normal_size
+    return int(normal_size * normal_characters / longest_line)
+
+
 def build_code_scene(scene, scene_timeline):
     beats = scene_timeline["beats"]
     lines = scene["lines"]
+    # 33 characters fit at 42 px. Lines up to about 40 characters get a smaller font.
+    code_size = fitted_font_size(42, 33, max(len(line["text"]) for line in lines))
     callout = scene["callout"]
     callout_start = beats[callout["beat"]]["start"] + 0.1
     type_everything = scene["typing"] == "all"
@@ -357,7 +370,7 @@ def build_code_scene(scene, scene_timeline):
         f'<div class="centered"><div class="editor" {style(animation("popIn", scene_start + 0.05, 0.4, EASE_POP))}>'
         f'<div class="editor-bar"><span class="dot dot-red"></span><span class="dot dot-yellow"></span><span class="dot dot-green"></span>'
         f'<span class="editor-file">{html.escape(scene["filename"])}</span></div>'
-        f'<div class="editor-body">{lines_html}</div></div>'
+        f'<div class="editor-body" style="--code-size:{code_size}px">{lines_html}</div></div>'
         f'<div class="callout tone-{callout["tone"]}" {style(animation("popIn", callout_start, 0.4, EASE_POP))}>{html.escape(callout["text"])}</div></div>'
     )
 
@@ -538,6 +551,10 @@ def build_terminal_scene(scene, scene_timeline):
     beats = scene_timeline["beats"]
     lines = scene["lines"]
     lines_html = ""
+    # At 40 px a command of 32 characters fits (the "$" needs room too) and an output line of 34.
+    longest_command = max((len(line["command"]) for line in lines if "command" in line), default=0)
+    longest_output = max((len(line["output"]) for line in lines if "output" in line), default=0)
+    terminal_size = min(fitted_font_size(40, 32, longest_command), fitted_font_size(40, 34, longest_output))
 
     for beat_index, beat in enumerate(beats):
         lines_in_beat = [line for line in lines if line["beat"] == beat_index]
@@ -577,7 +594,7 @@ def build_terminal_scene(scene, scene_timeline):
         f'<div class="centered"><div class="editor terminal" {style(animation("popIn", scene_start + 0.05, 0.4, EASE_POP))}>'
         f'<div class="editor-bar"><span class="dot dot-red"></span><span class="dot dot-yellow"></span><span class="dot dot-green"></span>'
         f'<span class="editor-file">{html.escape(scene.get("title", "terminal"))}</span></div>'
-        f'<div class="editor-body terminal-body">{lines_html}</div></div>{callout_html}</div>'
+        f'<div class="editor-body terminal-body" style="--terminal-size:{terminal_size}px">{lines_html}</div></div>{callout_html}</div>'
     )
 
 
@@ -817,7 +834,7 @@ body { background: #000; }
 .dot-red { background: #FF5F57; } .dot-yellow { background: #FEBC2E; } .dot-green { background: #28C840; }
 .editor-file { margin-left: 16px; font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 32px; color: var(--muted); }
 .editor-body { padding: 24px 0; }
-.code-line { position: relative; display: flex; height: 80px; align-items: center; font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 42px; white-space: pre; }
+.code-line { position: relative; display: flex; height: 80px; align-items: center; font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: var(--code-size, 42px); white-space: pre; }
 .code-line.dim { opacity: .5; }
 .line-number { width: 64px; text-align: right; padding-right: 22px; color: #45526E; font-size: 28px; }
 .line-code { position: relative; }
@@ -893,7 +910,7 @@ body { background: #000; }
 /* terminal */
 .terminal { background: #05080F; }
 .terminal-body { padding: 30px 36px; min-height: 300px; }
-.terminal-line { display: flex; min-height: 76px; align-items: center; font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 40px; white-space: pre; color: #E7ECF5; }
+.terminal-line { display: flex; min-height: 76px; align-items: center; font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: var(--terminal-size, 40px); white-space: pre; color: #E7ECF5; }
 .terminal-prompt { color: var(--accent); font-weight: 700; margin-right: 22px; }
 .terminal-output { color: var(--muted); }
 .terminal-output.tone-good { color: var(--accent); } .terminal-output.tone-bad { color: var(--bad); }
