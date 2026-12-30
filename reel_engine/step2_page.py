@@ -1,9 +1,14 @@
 """
 Step 2: turn the storyboard and the timeline into one animated web page.
 
-The page is plain HTML and CSS. Every moving thing is a CSS animation whose
+The page is HTML and CSS. Almost every moving thing is a CSS animation whose
 start time (animation-delay) is the exact second it must happen in the video.
 Step 3 then opens this page in headless Chrome and takes one picture per frame.
+
+Three small libraries from the "vendor" folder add what CSS cannot do well:
+    Rough Notation  hand-drawn circles, boxes and strike-throughs (MIT)
+    Lottie          small animated icons, data in vendor/icons.json (MIT)
+    GSAP SplitText  letters that fly in one by one (GSAP "no charge" licence)
 
 Usage:
     python step2_page.py storyboard.json <work_folder>
@@ -19,8 +24,13 @@ import sys
 from pathlib import Path
 
 from pygments import lex
-from pygments.lexers import PythonLexer
+from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
 from pygments.token import Token
+from pygments.util import ClassNotFound
+
+VENDOR_FOLDER = Path(__file__).parent / "vendor"
+# All animated icons we have: {"database": {...Lottie data...}, ...}
+ICONS = json.loads((VENDOR_FOLDER / "icons.json").read_text(encoding="utf-8"))
 
 EASE_POP = "cubic-bezier(.2,1.3,.4,1)"      # small overshoot, feels snappy
 EASE_OUT = "cubic-bezier(.16,.84,.3,1)"     # fast start, soft landing
@@ -30,6 +40,8 @@ SCENE_ENTRANCES = ["sceneInZoom", "sceneInLeft", "sceneInUp"]
 extra_keyframes = []
 # Sound effects to mix in later: {"time": seconds, "name": "pop", ...}
 sound_cues = []
+# Names of the animated icons this video uses (only these go into the page).
+used_icons = set()
 
 
 # ---------------------------------------------------------------- helpers
@@ -86,6 +98,47 @@ def hex_to_rgb(hex_color):
     return ",".join(str(int(hex_color[position:position + 2], 16)) for position in (0, 2, 4))
 
 
+def rough_mark_open(kind, start, tone="bad", duration=0.6, padding=8, stroke_width=6, block=False):
+    """
+    Opening tag of a hand-drawn mark (Rough Notation) around whatever follows.
+    kind: "circle", "box", "underline" or "strike-through". It is drawn at 'start' seconds.
+    """
+    settings = {"type": kind, "start": round(start, 3), "duration": duration, "tone": tone, "padding": padding, "strokeWidth": stroke_width}
+    tag = "div" if block else "span"
+    return f'<{tag} class="rough-target" data-rough="{html.escape(json.dumps(settings))}">'
+
+
+def rough_mark(inner_html, kind, start, block=False, **options):
+    """Wrap some HTML in a hand-drawn mark."""
+    return rough_mark_open(kind, start, block=block, **options) + inner_html + ("</div>" if block else "</span>")
+
+
+def animated_icon(name, start, size=72, tone="plain", loop=False):
+    """A small animated icon (Lottie). It starts to play at 'start' seconds."""
+    if name not in ICONS:
+        name = "box"
+    used_icons.add(name)
+    return (
+        f'<span class="icon tone-{tone}" data-icon="{name}" data-start="{start:.3f}" data-loop="{1 if loop else 0}" '
+        f'style="width:{size}px;height:{size}px"></span>'
+    )
+
+
+def kinetic_text(inner_html, start):
+    """Text whose letters fly in one by one (GSAP SplitText), starting at 'start' seconds."""
+    return f'<span class="kinetic" data-kinetic="{start:.3f}">{inner_html}</span>'
+
+
+def code_lexer(scene):
+    """The colour rules for a piece of code: by "language", else by the file name, else Python."""
+    try:
+        if scene.get("language"):
+            return get_lexer_by_name(scene["language"])
+        return get_lexer_for_filename(scene.get("filename", "main.py"))
+    except ClassNotFound:
+        return get_lexer_by_name("python")
+
+
 # ---------------------------------------------------------------- scenes
 
 def build_hook_scene(scene, scene_timeline):
@@ -118,8 +171,8 @@ def build_hook_scene(scene, scene_timeline):
 
     return (
         f'<div class="hook-problem" {style(animation("hookOut", payoff_start - 0.2, 0.25, "ease-in", "forwards"))}>{parts_html}</div>'
-        f'<div class="hook-payoff" {style(animation("slamIn", payoff_start, 0.35))}>'
-        f'{highlighted_text(scene["payoff"], payoff_start + 0.3)}</div>'
+        f'<div class="hook-payoff" {style(animation("fadeIn", payoff_start, 0.1, "linear"))}>'
+        f'{kinetic_text(highlighted_text(scene["payoff"], payoff_start + 0.55), payoff_start)}</div>'
     )
 
 
@@ -208,8 +261,10 @@ def token_css_class(token_type):
         return "tok-decorator"
     if token_type in Token.Name.Function:
         return "tok-function"
-    if token_type in Token.Keyword:
+    if token_type in Token.Keyword or token_type in Token.Name.Tag or token_type in Token.Operator.Word:
         return "tok-keyword"
+    if token_type in Token.Name.Variable or token_type in Token.Name.Attribute:
+        return "tok-class"
     if token_type in Token.Name.Class or token_type in Token.Name.Builtin:
         return "tok-class"
     return "tok-plain"
@@ -225,8 +280,15 @@ def build_code_scene(scene, scene_timeline):
     typing_start = beats[0]["start"] + (0.1 if type_everything else 0.3)
     typing_end = min(beats[0]["end"] + 0.2, callout_start - 0.1)
 
+    lexer = code_lexer(scene)
+
     def is_typed(line):
         return type_everything or line.get("mark") is not None
+
+    # "focus": {"line": 4, "text": "send_email", "mark": "circle"} draws a
+    # hand-drawn mark around that piece of code when the callout arrives.
+    focus = scene.get("focus")
+    focus_start = callout_start + 0.25
 
     # Leading spaces appear instantly, only real characters are "typed".
     typed_character_count = sum(len(line["text"].strip()) for line in lines if is_typed(line))
@@ -241,19 +303,38 @@ def build_code_scene(scene, scene_timeline):
         line_start = typing_start + characters_done * seconds_per_character
         code_html = ""
 
-        for token_type, token_text in lex(line["text"], PythonLexer()):
+        # Where the hand-drawn mark starts and ends in this line (character positions).
+        focus_range = None
+        if focus and focus.get("line") == line_number:
+            focus_position = line["text"].find(focus.get("text", "")) if focus.get("text") else -1
+            if focus_position >= 0:
+                focus_range = (focus_position, focus_position + len(focus["text"]))
+            else:
+                focus_range = (len(line["text"]) - len(line["text"].lstrip()), len(line["text"]))
+            add_sound("scribble", focus_start)
+
+        position = 0
+        for token_type, token_text in lex(line["text"], lexer):
             token_text = token_text.replace("\n", "")
             css_class = token_css_class(token_type)
-            if not line_typed:
+            if not line_typed and focus_range is None:
                 code_html += f'<span class="{css_class}">{html.escape(token_text)}</span>'
+                position += len(token_text)
                 continue
             for character in token_text:
+                if focus_range and position == focus_range[0]:
+                    code_html += rough_mark_open(focus.get("mark", "circle"), focus_start, tone=callout["tone"], padding=10, stroke_width=6)
                 if character == " ":
                     code_html += " "
-                    continue
-                character_start = typing_start + characters_done * seconds_per_character
-                code_html += f'<span class="{css_class} typed" {style(animation("charOn", character_start, 0.22, "linear"))}>{html.escape(character)}</span>'
-                characters_done += 1
+                elif line_typed:
+                    character_start = typing_start + characters_done * seconds_per_character
+                    code_html += f'<span class="{css_class} typed" {style(animation("charOn", character_start, 0.22, "linear"))}>{html.escape(character)}</span>'
+                    characters_done += 1
+                else:
+                    code_html += f'<span class="{css_class}">{html.escape(character)}</span>'
+                position += 1
+                if focus_range and position == focus_range[1]:
+                    code_html += "</span>"
 
         mark_html = ""
         line_animations = ""
@@ -330,10 +411,10 @@ def countdown_block(start, digit_count, seconds_per_digit, position_style=""):
     )
 
 
-def coloured_code(text):
+def coloured_code(text, lexer):
     """One line of code with syntax colours (no typing effect)."""
     result = ""
-    for token_type, token_text in lex(text, PythonLexer()):
+    for token_type, token_text in lex(text, lexer):
         result += f'<span class="{token_css_class(token_type)}">{html.escape(token_text.replace(chr(10), ""))}</span>'
     return result
 
@@ -358,7 +439,7 @@ def build_challenge_scene(scene, scene_timeline):
             line_animations = style(animation("shake", reveal_start + 0.25, 0.4, "linear", "none"))
         lines_html += (
             f'<div class="code-line" {line_animations}>{mark_html}'
-            f'<span class="line-number">{line_number}</span><span class="line-code">{coloured_code(line["text"])}</span></div>'
+            f'<span class="line-number">{line_number}</span><span class="line-code">{coloured_code(line["text"], code_lexer(scene))}</span></div>'
         )
 
     # A light bar that runs over the code while the viewer is searching.
@@ -438,14 +519,199 @@ def build_cta_scene(scene, scene_timeline, brand):
     add_sound("ding", press_start + 0.12)
 
     return (
-        f'<div class="cta-headline" {style(animation("slamIn", beat["start"], 0.35))}>{highlighted_text(scene["headline"], beat["start"] + 0.35)}</div>'
+        f'<div class="cta-headline" {style(animation("fadeIn", beat["start"], 0.1, "linear"))}>'
+        f'{kinetic_text(highlighted_text(scene["headline"], beat["start"] + 0.6), beat["start"])}</div>'
         f'<div class="follow-card" {style(animation("popIn", beat["start"] + 0.3, 0.4, EASE_POP))}>'
         f'<span class="follow-avatar">{html.escape(brand["handle"][1].upper())}</span>'
         f'<span class="follow-handle">{html.escape(brand["handle"])}</span>'
         f'<span class="follow-button" {style(animation("press", press_start, 0.3, EASE_POP, "none"), animation("buttonDone", press_start + 0.12, 0.2, "linear", "forwards"))}>'
         f'<span class="follow-before" {style(animation("fadeOut", press_start + 0.12, 0.1, "linear", "forwards"))}>Follow</span>'
         f'<span class="follow-after" {style(animation("fadeIn", press_start + 0.18, 0.15, "linear"))}>Following</span></span></div>'
-        f'<div class="cta-sub" {style(animation("fadeUp", beat["start"] + beat_duration * 0.7, 0.35))}><span class="share-icon"></span>{html.escape(scene["sub"])}</div>'
+        f'<div class="cta-sub" {style(animation("fadeUp", beat["start"] + beat_duration * 0.7, 0.35))}>{animated_icon("bookmark", beat["start"] + beat_duration * 0.7 + 0.2, size=60, tone="muted")}{html.escape(scene["sub"])}</div>'
+    )
+
+
+# ---------------------------------------------------------------- new scenes
+
+def build_terminal_scene(scene, scene_timeline):
+    """A terminal window. Commands are typed, their output appears after them."""
+    beats = scene_timeline["beats"]
+    lines = scene["lines"]
+    lines_html = ""
+
+    for beat_index, beat in enumerate(beats):
+        lines_in_beat = [line for line in lines if line["beat"] == beat_index]
+        if not lines_in_beat:
+            continue
+        # Every line of this beat gets an equal share of the spoken time.
+        share = (beat["end"] - beat["start"]) * 0.9 / len(lines_in_beat)
+        for position, line in enumerate(lines_in_beat):
+            line_start = beat["start"] + 0.1 + position * share
+            if "command" in line:
+                typing_duration = min(share * 0.75, len(line["command"]) * 0.05)
+                seconds_per_character = typing_duration / max(len(line["command"]), 1)
+                add_sound("typing", line_start, typing_duration)
+                typed_html = ""
+                for character_index, character in enumerate(line["command"]):
+                    character_start = line_start + character_index * seconds_per_character
+                    typed_html += f'<span class="typed" {style(animation("charOn", character_start, 0.22, "linear"))}>{html.escape(character)}</span>'
+                lines_html += (
+                    f'<div class="terminal-line"><span class="terminal-prompt" {style(animation("fadeIn", line_start - 0.1, 0.1, "linear"))}>$</span>'
+                    f'<span class="terminal-command">{typed_html}</span></div>'
+                )
+            else:
+                tone = line.get("tone", "plain")
+                add_sound("pop", line_start)
+                lines_html += f'<div class="terminal-line terminal-output tone-{tone}" {style(animation("fadeUp", line_start, 0.25))}>{html.escape(line["output"])}</div>'
+
+    callout_html = ""
+    if scene.get("callout"):
+        callout = scene["callout"]
+        last_beat = beats[-1]
+        callout_start = last_beat["start"] + (0.1 if len(beats) > 1 else (last_beat["end"] - last_beat["start"]) * 0.7)
+        add_sound("buzz" if callout["tone"] == "bad" else "ding", callout_start)
+        callout_html = f'<div class="callout tone-{callout["tone"]}" {style(animation("popIn", callout_start, 0.4, EASE_POP))}>{html.escape(callout["text"])}</div>'
+
+    scene_start = scene_timeline["start"]
+    return (
+        f'<div class="centered"><div class="editor terminal" {style(animation("popIn", scene_start + 0.05, 0.4, EASE_POP))}>'
+        f'<div class="editor-bar"><span class="dot dot-red"></span><span class="dot dot-yellow"></span><span class="dot dot-green"></span>'
+        f'<span class="editor-file">{html.escape(scene.get("title", "terminal"))}</span></div>'
+        f'<div class="editor-body terminal-body">{lines_html}</div></div>{callout_html}</div>'
+    )
+
+
+def build_request_scene(scene, scene_timeline):
+    """
+    An API call you can watch: the request travels from the client down to
+    the server, the server works, the response travels back up.
+    """
+    request_beat, response_beat = scene_timeline["beats"]
+    client, server = scene["client"], scene["server"]
+    status = int(scene["status"])
+    response_tone = "good" if 200 <= status < 300 else "bad"
+    travel_distance = 470   # pixels between the two cards
+
+    request_start = request_beat["start"] + 0.25
+    request_duration = 0.8
+    arrive = request_start + request_duration
+    response_start = max(response_beat["start"] + 0.1, arrive + 0.4)
+    response_duration = 0.7
+    landed = response_start + response_duration
+
+    add_sound("whoosh", request_start)
+    add_sound("thud", arrive)
+    add_sound("whoosh", response_start)
+    add_sound("ding" if response_tone == "good" else "buzz", landed)
+
+    # While the server works: a spinner, and a timer if "time_ms" is given.
+    waiting_html = f'<span class="spinner" {style(animation("spin", arrive, 6.0, "linear"))}></span>'
+    if scene.get("time_ms"):
+        waiting_html += f'{counting_number(scene["time_ms"], arrive, response_start - arrive)}<span class="request-unit">ms</span>'
+        tick_time = arrive + 0.45
+        while tick_time < response_start - 0.2:
+            add_sound("tick", tick_time)
+            tick_time += 0.45
+    else:
+        waiting_html += "working..."
+
+    body_html = ""
+    if scene.get("body"):
+        body_html = f'<div class="request-body" {style(animation("fadeUp", landed + 0.15, 0.3))}>{html.escape(scene["body"])}</div>'
+
+    def card(side, css_class, appear, icon_start):
+        return (
+            f'<div class="request-card {css_class}" {style(animation("popIn", appear, 0.4, EASE_POP))}>'
+            f'{animated_icon(side.get("icon", "server"), icon_start, size=84)}'
+            f'<span class="request-label">{html.escape(side["label"])}</span></div>'
+        )
+
+    scene_start = scene_timeline["start"]
+    return (
+        '<div class="request">'
+        + card(client, "request-client", scene_start + 0.05, request_start - 0.2)
+        + f'<div class="request-rail" {style(animation("growY", scene_start + 0.2, 0.4))}></div>'
+        + card(server, "request-server", scene_start + 0.15, arrive)
+        + f'<div class="request-pill request-out" {style(animation("travel", request_start, request_duration, EASE_OUT), animation("fadeOut", arrive + 0.15, 0.25, "linear", "forwards"), extra=f"--distance:{travel_distance}px")}>'
+        f'<span class="request-method">{html.escape(scene["method"])}</span>{html.escape(scene["path"])}</div>'
+        + f'<div class="request-waiting" {style(animation("fadeIn", arrive, 0.2, "linear"), animation("fadeOut", response_start, 0.2, "linear", "forwards"))}>{waiting_html}</div>'
+        + f'<div class="request-pill request-back tone-{response_tone}" {style(animation("travel", response_start, response_duration, EASE_OUT), animation("bump", landed, 0.3, EASE_POP, "none"), extra=f"--distance:-{travel_distance}px")}>'
+        f'<span class="request-status">{status}</span>{html.escape(scene["status_text"])}</div>'
+        + body_html
+        + "</div>"
+    )
+
+
+def build_diagram_scene(scene, scene_timeline):
+    """Boxes joined by arrows (who talks to whom). One box can be marked by hand."""
+    beats = scene_timeline["beats"]
+    nodes, links = scene["nodes"], scene.get("links", [])
+    node_height, node_gap = 150, 96
+    # Centre the stack of boxes in the scene (the scene is 1130 pixels high).
+    stack_height = len(nodes) * node_height + (len(nodes) - 1) * node_gap
+    first_node_top = max(110, (1130 - stack_height) // 2)
+    build_beat = beats[0]
+    build_duration = build_beat["end"] - build_beat["start"]
+
+    result = '<div class="diagram">'
+    for node_index, node in enumerate(nodes):
+        node_top = first_node_top + node_index * (node_height + node_gap)
+        appear = build_beat["start"] + 0.1 + build_duration * 0.75 * node_index / len(nodes)
+        add_sound("pop", appear)
+
+        node_html = (
+            f'<div class="diagram-node">{animated_icon(node.get("icon", "box"), appear + 0.1, size=84)}'
+            f'<div><div class="diagram-label">{html.escape(node["label"])}</div>'
+            f'<div class="diagram-sub">{html.escape(node.get("sub", ""))}</div></div></div>'
+        )
+        # The focus box gets a hand-drawn frame when the voice talks about it.
+        if scene.get("focus") == node_index:
+            focus_beat = beats[-1]
+            focus_start = focus_beat["start"] + (0.15 if len(beats) > 1 else (focus_beat["end"] - focus_beat["start"]) * 0.6)
+            add_sound("scribble", focus_start)
+            node_html = rough_mark(node_html, "box", focus_start, tone=scene.get("focus_tone", "good"), padding=10, stroke_width=7, block=True)
+        result += f'<div class="diagram-slot" {style(animation("popIn", appear, 0.4, EASE_POP), extra=f"top:{node_top}px;height:{node_height}px")}>{node_html}</div>'
+
+        # Arrow down to the next box, with a dot that keeps travelling along it.
+        if node_index + 1 < len(nodes):
+            arrow_top = node_top + node_height + 8
+            arrow_start = appear + 0.25
+            label = links[node_index] if node_index < len(links) else ""
+            result += (
+                f'<div class="diagram-arrow" {style(animation("growY", arrow_start, 0.3, "linear"), extra=f"top:{arrow_top}px;height:{node_gap - 16}px")}></div>'
+                f'<div class="diagram-dot" {style(animation("dotDown", arrow_start + 0.3, 0.9, "linear", "both", repeat=40), extra=f"top:{arrow_top}px;--distance:{node_gap - 30}px")}></div>'
+                f'<div class="diagram-link" {style(animation("fadeIn", arrow_start + 0.2, 0.25, "linear"), extra=f"top:{arrow_top + 16}px")}>{html.escape(label)}</div>'
+            )
+    return result + "</div>"
+
+
+def build_myth_scene(scene, scene_timeline):
+    """Myth versus fact: the myth is struck out by hand, then the fact pops in."""
+    myth_beat, fact_beat = scene_timeline["beats"]
+    myth_duration = myth_beat["end"] - myth_beat["start"]
+    strike_start = myth_beat["start"] + myth_duration * 0.72
+    fact_start = fact_beat["start"] + 0.05
+
+    # The myth appears word by word while it is spoken.
+    myth_words = scene["myth"].split()
+    words_html = ""
+    for word_index, word in enumerate(myth_words):
+        word_start = myth_beat["start"] + 0.1 + myth_duration * 0.55 * word_index / len(myth_words)
+        words_html += f'<span class="slam-word" {style(animation("fadeUp", word_start, 0.25))}>{html.escape(word)}</span> '
+
+    add_sound("pop", myth_beat["start"] + 0.05)
+    add_sound("scribble", strike_start)
+    add_sound("buzz", strike_start + 0.1)
+    add_sound("whoosh", fact_start - 0.1)
+    add_sound("ding", fact_start + 0.25)
+
+    return (
+        f'<div class="myth-block" {style(animation("mythDim", strike_start + 0.4, 0.3, "linear", "forwards"))}>'
+        f'<div class="myth-chip tone-bad" {style(animation("popIn", myth_beat["start"], 0.35, EASE_POP))}>{animated_icon("xOctagon", strike_start, size=52)}Myth</div>'
+        f'<div class="myth-text">{rough_mark(words_html, "strike-through", strike_start, tone="bad", duration=0.5, stroke_width=9)}</div></div>'
+        f'<div class="fact-block" {style(animation("popIn", fact_start, 0.45, EASE_POP))}>'
+        f'<div class="myth-chip tone-good">{animated_icon("checkCircle", fact_start + 0.1, size=52)}Fact</div>'
+        f'<div class="fact-text">{kinetic_text(html.escape(scene["fact"]), fact_start + 0.15)}</div></div>'
     )
 
 
@@ -614,6 +880,59 @@ body { background: #000; }
 .cta-sub { display: flex; align-items: center; gap: 22px; margin-top: 56px; font-weight: 700; font-size: 48px; color: var(--muted); }
 .share-icon { flex: none; width: 54px; height: 50px; background: var(--muted); clip-path: polygon(0 0, 100% 50%, 0 100%, 24% 50%); }
 
+/* library helpers: hand-drawn marks, animated icons, flying letters */
+.measuring, .measuring * { animation: none !important; }
+.rough-annotation { z-index: 5; }
+.icon { display: inline-block; flex: none; color: var(--text); }
+.icon svg { display: block; }
+.icon path[stroke] { stroke: currentColor; }
+.icon path[fill] { fill: currentColor; }
+.icon.tone-good { color: var(--accent); } .icon.tone-bad { color: var(--bad); } .icon.tone-muted { color: var(--muted); }
+.kinetic div { will-change: transform; }
+
+/* terminal */
+.terminal { background: #05080F; }
+.terminal-body { padding: 30px 36px; min-height: 300px; }
+.terminal-line { display: flex; min-height: 76px; align-items: center; font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 40px; white-space: pre; color: #E7ECF5; }
+.terminal-prompt { color: var(--accent); font-weight: 700; margin-right: 22px; }
+.terminal-output { color: var(--muted); }
+.terminal-output.tone-good { color: var(--accent); } .terminal-output.tone-bad { color: var(--bad); }
+
+/* API request and response */
+.request { position: absolute; inset: 0; }
+.request-card { position: absolute; left: 120px; width: 700px; height: 160px; display: flex; align-items: center; gap: 30px; padding: 0 40px; border-radius: 30px; background: var(--card); border: 3px solid var(--line); }
+.request-client { top: 110px; } .request-server { top: 880px; }
+.request-label { font-weight: 800; font-size: 54px; letter-spacing: -.02em; }
+.request-rail { position: absolute; left: 466px; top: 270px; width: 8px; height: 610px; transform-origin: top; background: repeating-linear-gradient(var(--line) 0 22px, transparent 22px 40px); }
+.request-pill { position: absolute; left: 150px; width: 640px; height: 110px; display: flex; align-items: center; justify-content: center; gap: 22px; border-radius: 55px; font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 44px; opacity: 0; background: #18233B; border: 4px solid #82AAFF; color: #E7ECF5; z-index: 3; }
+.request-out { top: 290px; } .request-back { top: 750px; }
+.request-method { color: #82AAFF; } .request-status { font-weight: 800; }
+.request-back.tone-good { border-color: var(--accent); background: rgba(var(--accent-rgb), .14); } .request-back.tone-good .request-status { color: var(--accent); }
+.request-back.tone-bad { border-color: var(--bad); background: rgba(255,77,109,.16); } .request-back.tone-bad .request-status { color: var(--bad); }
+.request-waiting { position: absolute; left: 520px; top: 780px; display: flex; align-items: center; gap: 16px; font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 46px; color: var(--muted); opacity: 0; }
+.request-unit { margin-left: -4px; }
+.request-body { position: absolute; left: 150px; width: 640px; top: 410px; text-align: center; font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 38px; color: var(--muted); }
+
+/* architecture diagram */
+.diagram { position: absolute; inset: 0; }
+.diagram-slot { position: absolute; left: 110px; width: 720px; }
+.diagram-node { display: flex; align-items: center; gap: 30px; height: 150px; padding: 0 36px; border-radius: 28px; background: var(--card); border: 3px solid var(--line); }
+.diagram-label { font-weight: 800; font-size: 52px; letter-spacing: -.02em; line-height: 1.1; }
+.diagram-sub { font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 32px; color: var(--muted); margin-top: 6px; }
+.diagram-arrow { position: absolute; left: 466px; width: 8px; border-radius: 4px; background: var(--muted); transform-origin: top; }
+.diagram-arrow::after { content: ""; position: absolute; left: -12px; bottom: -4px; border: 16px solid transparent; border-top: 20px solid var(--muted); border-bottom: 0; }
+.diagram-dot { position: absolute; left: 456px; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 22px var(--accent); opacity: 0; z-index: 2; }
+.diagram-link { position: absolute; left: 510px; font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 34px; color: var(--accent); }
+
+/* myth versus fact */
+.myth-block { position: absolute; left: 0; right: 0; top: 110px; }
+.fact-block { position: absolute; left: 0; right: 0; top: 640px; padding: 34px 38px 40px; border-radius: 30px; background: rgba(var(--accent-rgb), .10); border: 4px solid var(--accent); }
+.myth-chip { display: inline-flex; align-items: center; gap: 14px; padding: 10px 26px 10px 18px; border-radius: 999px; font-weight: 900; font-size: 38px; letter-spacing: .1em; text-transform: uppercase; }
+.myth-chip.tone-bad { background: var(--bad); color: #fff; } .myth-chip.tone-good { background: var(--accent); color: #07110D; }
+.myth-chip .icon { color: inherit; }
+.myth-text { margin-top: 34px; font-weight: 900; font-size: 92px; line-height: 1.16; letter-spacing: -.03em; }
+.fact-text { margin-top: 28px; font-weight: 800; font-size: 72px; line-height: 1.16; letter-spacing: -.025em; }
+
 /* captions: below the scene, above the Instagram caption area */
 .caption { position: absolute; left: 0; right: 0; top: 1412px; text-align: center; opacity: 0; font-weight: 900; font-size: 66px; letter-spacing: -.02em; }
 .caption-word { display: inline-block; margin: 0 9px; text-shadow: 0 6px 0 rgba(0,0,0,.55), 0 0 28px rgba(0,0,0,.6); }
@@ -654,6 +973,64 @@ body { background: #000; }
 @keyframes driftA { 50% { transform: translate(300px, 420px); } 100% { transform: translate(90px, 820px); } }
 @keyframes driftB { 50% { transform: translate(-320px, -360px); } 100% { transform: translate(-120px, -760px); } }
 @keyframes gridMove { to { transform: translateY(-180px); } }
+@keyframes travel { 0% { opacity: 0; transform: translateY(0) scale(.8); } 15% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 1; transform: translateY(var(--distance)); } }
+@keyframes dotDown { 0% { opacity: 0; transform: translateY(0); } 15% { opacity: 1; } 85% { opacity: 1; } 100% { opacity: 0; transform: translateY(var(--distance)); } }
+@keyframes mythDim { to { color: var(--muted); } }
+"""
+
+
+# This runs inside the page. It prepares the three libraries, then offers
+# window.seekExtras(milliseconds), which step 3 calls for every video frame.
+PAGE_SCRIPT = """
+window.pageReady = document.fonts.ready.then(() => {
+  const frame = document.getElementById('frame');
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+  const toneColours = { bad: '#FF4D6D', good: accent, warn: '#FFE14D' };
+
+  // 1) Hand-drawn marks. They are measured with all animations switched off,
+  //    so every element is at its final place and size.
+  frame.classList.add('measuring');
+  for (const target of document.querySelectorAll('[data-rough]')) {
+    const settings = JSON.parse(target.dataset.rough);
+    const mark = RoughNotation.annotate(target, {
+      type: settings.type, color: toneColours[settings.tone] || accent, strokeWidth: settings.strokeWidth,
+      padding: settings.padding, animationDuration: settings.duration * 1000, iterations: 2,
+      // A line through text follows every line of the text. A circle or box goes around the whole thing.
+      multiline: settings.type === 'strike-through' || settings.type === 'underline',
+    });
+    mark._animationDelay = settings.start * 1000;   // the moment in the video when it is drawn
+    mark.show();
+    mark.detachListeners();                          // never redraw it later
+  }
+  frame.classList.remove('measuring');
+
+  // 2) Animated icons.
+  const icons = [];
+  for (const holder of document.querySelectorAll('[data-icon]')) {
+    const data = ICON_DATA[holder.dataset.icon];
+    const player = lottie.loadAnimation({ container: holder, renderer: 'svg', loop: false, autoplay: false, animationData: data });
+    icons.push({ player, start: Number(holder.dataset.start), loop: holder.dataset.loop === '1', frames: data.op - data.ip, rate: data.fr });
+  }
+
+  // 3) Letters that fly in one by one. All of them sit on one paused timeline.
+  gsap.registerPlugin(SplitText);
+  const letterTimeline = gsap.timeline({ paused: true });
+  for (const element of document.querySelectorAll('[data-kinetic]')) {
+    const split = SplitText.create(element, { type: 'words,chars' });
+    letterTimeline.from(split.chars, { opacity: 0, yPercent: 90, rotation: 14, scale: 0.5, duration: 0.5, ease: 'back.out(2.4)', stagger: 0.028 }, Number(element.dataset.kinetic));
+  }
+
+  // Step 3 calls this for every frame, next to moving the CSS animations.
+  window.seekExtras = (milliseconds) => {
+    const seconds = milliseconds / 1000;
+    letterTimeline.seek(Math.max(seconds, 0), false);
+    for (const icon of icons) {
+      let frameNumber = Math.max(seconds - icon.start, 0) * icon.rate;
+      frameNumber = icon.loop ? frameNumber % icon.frames : Math.min(frameNumber, icon.frames - 1);
+      icon.player.goToAndStop(frameNumber, true);
+    }
+  };
+});
 """
 
 
@@ -667,20 +1044,16 @@ def main():
     scenes_html = ""
     last_scene_index = len(storyboard["scenes"]) - 1
     for scene_index, (scene, scene_timeline) in enumerate(zip(storyboard["scenes"], timeline["scenes"])):
-        if scene["type"] == "hook":
-            inner_html = build_hook_scene(scene, scene_timeline)
-        elif scene["type"] == "challenge":
-            inner_html = build_challenge_scene(scene, scene_timeline)
-        elif scene["type"] == "flow":
-            inner_html = build_flow_scene(scene, scene_timeline)
-        elif scene["type"] == "code":
-            inner_html = build_code_scene(scene, scene_timeline)
-        elif scene["type"] == "compare":
-            inner_html = build_compare_scene(scene, scene_timeline)
-        elif scene["type"] == "quiz":
-            inner_html = build_quiz_scene(scene, scene_timeline)
-        elif scene["type"] == "cta":
+        builders = {
+            "hook": build_hook_scene, "challenge": build_challenge_scene, "flow": build_flow_scene,
+            "code": build_code_scene, "compare": build_compare_scene, "quiz": build_quiz_scene,
+            "terminal": build_terminal_scene, "request": build_request_scene,
+            "diagram": build_diagram_scene, "myth": build_myth_scene,
+        }
+        if scene["type"] == "cta":
             inner_html = build_cta_scene(scene, scene_timeline, brand)
+        elif scene["type"] in builders:
+            inner_html = builders[scene["type"]](scene, scene_timeline)
         else:
             raise ValueError(f'Unknown scene type: {scene["type"]}')
 
@@ -704,9 +1077,16 @@ def main():
         .replace("ACCENT_HEX", brand["accent_color"])
         .replace("ACCENT_RGB", hex_to_rgb(brand["accent_color"]))
     )
+    vendor_address = VENDOR_FOLDER.resolve().as_uri()
+    icon_data = json.dumps({name: ICONS[name] for name in sorted(used_icons)})
     page = f"""<!doctype html>
 <html><head><meta charset="utf-8"><style>{style_sheet}
-{chr(10).join(extra_keyframes)}</style></head>
+{chr(10).join(extra_keyframes)}</style>
+<script src="{vendor_address}/rough-notation.iife.js"></script>
+<script src="{vendor_address}/lottie_light.min.js"></script>
+<script src="{vendor_address}/gsap.min.js"></script>
+<script src="{vendor_address}/SplitText.min.js"></script>
+</head>
 <body><div id="frame">
 <div class="blob blob-a" {style(animation("driftA", 0, total_seconds, "linear"))}></div>
 <div class="blob blob-b" {style(animation("driftB", 0, total_seconds, "linear"))}></div>
@@ -715,7 +1095,10 @@ def main():
 <div class="brand-bar"><span class="brand-handle">{html.escape(brand["handle"])}</span><span class="brand-tag">{html.escape(brand["topic_tag"])}</span></div>
 {scenes_html}
 {build_captions(timeline)}
-</div></body></html>"""
+</div>
+<script>const ICON_DATA = {icon_data};</script>
+<script>{PAGE_SCRIPT}</script>
+</body></html>"""
 
     (work_folder / "page.html").write_text(page, encoding="utf-8")
     (work_folder / "sound_cues.json").write_text(json.dumps(sorted(sound_cues, key=lambda cue: cue["time"]), indent=1), encoding="utf-8")

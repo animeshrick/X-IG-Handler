@@ -4,7 +4,8 @@ Step 3: record the animated page and add the sound.
 1. Make the sound effects (they are generated here with maths, so no
    downloads and no licences), and mix them over the voice.
 2. Open page.html in headless Chrome. For every video frame, move all
-   CSS animations to that exact time and take a picture.
+   CSS animations (and the icons and flying letters of the page script)
+   to that exact time and take a picture.
 3. FFmpeg joins the pictures and the sound into an MP4 for Reels.
 
 Usage:
@@ -22,7 +23,7 @@ import soundfile
 from playwright.sync_api import sync_playwright
 
 VIDEO_WIDTH, VIDEO_HEIGHT, FRAMES_PER_SECOND = 1080, 1920, 30
-SOUND_VOLUMES = {"pop": 0.30, "tick": 0.22, "ding": 0.20, "thud": 0.34, "buzz": 0.16, "whoosh": 0.22, "typing": 0.10}
+SOUND_VOLUMES = {"pop": 0.30, "tick": 0.22, "ding": 0.20, "thud": 0.34, "buzz": 0.16, "whoosh": 0.22, "typing": 0.10, "scribble": 0.20}
 
 
 # ---------------------------------------------------------------- sound effects
@@ -63,6 +64,13 @@ def make_sound(name, sample_rate, duration=None, random_generator=None):
             clicks[position:position + click_length] += click * random_generator.uniform(0.6, 1.0)
             position += int(random_generator.uniform(0.05, 0.10) * sample_rate)
         return clicks
+    if name == "scribble":     # a pen drawing a quick mark: three short strokes of soft noise
+        sample_count = int(0.5 * sample_rate)
+        noise = random_generator.standard_normal(sample_count)
+        soft_noise = numpy.convolve(noise, numpy.ones(10) / 10, mode="same")
+        strokes = numpy.abs(numpy.sin(numpy.linspace(0, 3 * numpy.pi, sample_count))) ** 0.7
+        fade = numpy.linspace(1.0, 0.5, sample_count)
+        return soft_noise * strokes * fade * 1.6
     raise ValueError(f"Unknown sound: {name}")
 
 
@@ -115,7 +123,9 @@ def record_video(work_folder, audio_path, output_path, chrome_path):
         browser = playwright.chromium.launch(**launch_options)
         page = browser.new_page(viewport={"width": VIDEO_WIDTH, "height": VIDEO_HEIGHT})
         page.goto((work_folder / "page.html").resolve().as_uri())
-        page.evaluate("document.fonts.ready")
+        # The page script loads the fonts, draws the hand-drawn marks and
+        # prepares the icons and flying letters. Wait until it has finished.
+        page.evaluate("window.pageReady")
 
         # Stop the clock: pause every animation, then we move them by hand.
         page.evaluate(
@@ -124,6 +134,7 @@ def record_video(work_folder, audio_path, output_path, chrome_path):
                 window.allAnimations.forEach(animation => animation.pause());
                 window.showTime = milliseconds => {
                     for (const animation of window.allAnimations) animation.currentTime = milliseconds;
+                    window.seekExtras(milliseconds);
                 };
             }"""
         )
